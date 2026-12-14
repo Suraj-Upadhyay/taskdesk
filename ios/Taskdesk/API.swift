@@ -323,7 +323,16 @@ struct MacPage: Decodable {
     var pendingList: [Asking]?
     var refused: [Asking]?
     /// Every paired computer with its `platform` (mac, windows, linux; missing: a Mac): the Computer guard is a Mac's alone.
-    struct Paired: Decodable { var id: String; var platform: String? }
+    /// `primary`: the default one (agents use it when they name no computer); `host`: its name while it is connected.
+    struct Paired: Decodable, Identifiable {
+        var id: String
+        var platform: String?
+        var name: String?
+        var host: String?
+        var online: Bool?
+        var primary: Bool?
+        var label: String { host ?? name ?? tr("Computer") }
+    }
     var macs: [Paired]?
 }
 
@@ -1350,6 +1359,23 @@ struct API {
     /// A refused computer may ask again.
     func macForgetRefused(mac: String) async throws {
         _ = try await send("/api/mac/refused/forget", method: "POST", body: ["mac": mac], timeout: 15)
+    }
+    /// Several computers: the default one (run_on_mac without a name, "my-mac").
+    func macPrimary(mac: String) async throws {
+        _ = try await send("/api/mac/primary", method: "POST", body: ["mac": mac], timeout: 15)
+    }
+    /// Forget a paired computer (it asks again next time it connects).
+    func macUnpair(mac: String) async throws {
+        _ = try await send("/api/mac/unpair", method: "POST", body: ["mac": mac], timeout: 15)
+    }
+    /// Asks the computer to turn Approve commands first on or off: the computer decides with its own Touch ID (up to two
+    /// minutes). The phone's own signed way to turn it off is /api/vault/mac/unpair (MacView.unpairMac).
+    func macGuard(on: Bool) async throws {
+        _ = try await send("/api/mac/guard", method: "POST", body: ["on": on], timeout: 140)
+    }
+    /// Asks the computer to forget its paired phone (Touch ID there).
+    func macGuardForget() async throws {
+        _ = try await send("/api/mac/guard/forget", method: "POST", body: [:], timeout: 140)
     }
     /// "I'm closing my computer" (server/closing.ts): every task there moves to the server; the answer says how many.
     func macClosing() async throws -> MacClosing {

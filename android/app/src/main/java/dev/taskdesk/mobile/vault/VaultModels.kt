@@ -132,7 +132,17 @@ data class MacPage(
         val ms: Double = 0.0,
         val error: String? = null,
     )
-    @Serializable data class Paired(val id: String = "", val platform: String? = null)
+    /** `primary`: the default computer (agents use it when they name none); `host`: its name while it is connected. */
+    @Serializable data class Paired(
+        val id: String = "",
+        val platform: String? = null,
+        val name: String? = null,
+        val host: String? = null,
+        val online: Boolean? = null,
+        val primary: Boolean? = null,
+    ) {
+        val label: String get() = host?.takeIf { it.isNotBlank() } ?: name?.takeIf { it.isNotBlank() } ?: tr("Computer")
+    }
     @Serializable data class Node(val name: String = "")
     @Serializable data class Switch(val on: Boolean = false)
     @Serializable data class Asking(val id: String = "", val name: String = "", val hostName: String? = null) {
@@ -239,6 +249,13 @@ data class LoginGrant(
  *  Computer guard (its signed Touch ID helper). */
 object ComputerCheck {
     fun hasGuard(platform: String?): Boolean = (platform ?: "mac") == "mac"
+    /** The computer's word by its platform (web/device.ts computerName): "Mac", "PC", "Linux computer", else "computer". */
+    fun word(platform: String?): String = when (platform) {
+        "mac" -> tr("Mac")
+        "windows" -> tr("PC")
+        "linux" -> tr("Linux computer")
+        else -> tr("computer")
+    }
     fun name(platform: String?, presence: String?): String = when (platform ?: "mac") {
         "windows" -> if (presence == "hello") "Windows Hello" else if (presence == "dialog") tr("a confirmation in the desktop app") else tr("Windows Hello or a confirmation in the desktop app") // i18n-ignore: a product name
         "linux" -> tr("a confirmation in the desktop app")

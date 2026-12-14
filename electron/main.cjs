@@ -1081,6 +1081,7 @@ async function ensureChromeRelay() {
       server.writeMesh(SERVER_FILE, { ...MESH, chromePort: relayPort });
     }
     writeMeshLive();
+    computer?.refresh(); // the computer channel tells the server the relay's port at once (phone app: Your Chrome)
   } catch (err) {
     console.log('[chrome relay]', err.message);
     relay = null;
@@ -1904,6 +1905,8 @@ function startComputer() {
     // The app's own files (its server address, its window state, the device key and its pairing) are not for agents.
     refused: [app.getPath('userData')],
     headers: meshHeaders,
+    // The Chrome relay's port on the Taskdesk network: the phone app makes a connect code for this Chrome with it.
+    chromePort: () => relayPort,
     log: (...a) => console.log('[computer]', ...a),
     onStatus: (s) => (console.log(`[computer] ${s.state}${s.error ? `: ${s.error}` : ''}`), menu()),
   });

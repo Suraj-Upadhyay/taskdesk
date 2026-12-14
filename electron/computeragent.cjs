@@ -183,9 +183,13 @@ function claudeHere(home = os.homedir(), env = process.env, platform = process.p
   return v;
 }
 
+/** The loopback port of this app's Chrome relay on the Taskdesk network (chromerelay.cjs), or nothing: the phone app
+ *  makes a connect code for this computer's Chrome with it (server/chromebridge.ts phoneBridgeUrl). */
+const chromePortOf = (port) => (Number.isInteger(port) && port >= 1024 && port <= 65535 ? { chromePort: port } : {});
+
 /** The hello: who this computer is and what it can do. */
-function helloOf({ platform = platformName(), host = os.hostname(), version = '', agent, home = os.homedir(), cua = false, device = null, claude } = {}) {
-  return { t: 'hello', platform, host: String(host).replace(/\.local$/, ''), version, agent, caps: capsFor(platform, cua, !!device), home, ...(device ? { guard: device.guardInfo() } : {}), ...machine(home), ...(claude ? { claude } : {}) };
+function helloOf({ platform = platformName(), host = os.hostname(), version = '', agent, home = os.homedir(), cua = false, device = null, claude, chromePort = 0 } = {}) {
+  return { t: 'hello', platform, host: String(host).replace(/\.local$/, ''), version, agent, caps: capsFor(platform, cua, !!device), home, ...(device ? { guard: device.guardInfo() } : {}), ...machine(home), ...(claude ? { claude } : {}), ...chromePortOf(chromePort) };
 }
 
 /** The one process a computer without `spawn` (Windows) starts for the server: Cua Driver's MCP server, by the full
@@ -274,7 +278,7 @@ function killTree(p, signal = 'SIGTERM') {
  * The agent. `confirm({task, command, kind})` asks the person on this computer and resolves true (allowed for the
  * task) or false; `refused` are files file.read/file.write never touch (the app's own data).
  */
-function createAgent({ server, platform = platformName(), host = os.hostname(), version = '', home = os.homedir(), confirm = async () => false, refused = [], log = () => {}, WebSocketImpl = globalThis.WebSocket, onStatus = () => {}, headers = () => ({}), cua = () => null, device = null, kitPath = [] } = {}) {
+function createAgent({ server, platform = platformName(), host = os.hostname(), version = '', home = os.homedir(), confirm = async () => false, refused = [], log = () => {}, WebSocketImpl = globalThis.WebSocket, onStatus = () => {}, headers = () => ({}), cua = () => null, device = null, kitPath = [], chromePort = () => 0 } = {}) {
   const AGENT = randomUUID();
   const status = { state: 'off', server: server || null, error: null, since: null, runs: 0 };
   const jobs = new Map();
@@ -528,7 +532,7 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
     }
   }
 
-  const statsOf = () => ({ t: 'stats', caps: capsFor(platform, !!cua(), !!device), ...(device ? { guard: device.guardInfo() } : {}), ...machine(home), claude: claudeHere(home) });
+  const statsOf = () => ({ t: 'stats', caps: capsFor(platform, !!cua(), !!device), ...(device ? { guard: device.guardInfo() } : {}), ...machine(home), claude: claudeHere(home), ...chromePortOf(chromePort()) });
 
   /**
    * This computer as a device for the person's vaults (devicekey.cjs): the Mac's messages (server/macagent.ts), the
@@ -573,7 +577,7 @@ function createAgent({ server, platform = platformName(), host = os.hostname(), 
     sock.addEventListener('open', () => {
       retry = 2_000;
       status.error = null;
-      send(helloOf({ platform, host, version, agent: AGENT, home, cua: !!cua(), device, claude: claudeHere(home) }));
+      send(helloOf({ platform, host, version, agent: AGENT, home, cua: !!cua(), device, claude: claudeHere(home), chromePort: chromePort() }));
       // The caps go along: Cua Driver may come (or go) while the app runs.
       stats = setInterval(() => send(statsOf()), 60_000);
       beat = setInterval(() => {

@@ -17,7 +17,7 @@ import { isPlanTool } from '../web/plan.ts';
 import { DATA_DIR, getEvents, getTask, listTasks, ownerOnlyTask, shownTasks, tasksVersion, type ChatEvent, type Task } from './store.ts';
 import { archivePage, archiveQuery, listOf, slimTask } from './tasklist.ts';
 import { can } from './authz.ts';
-import { LOCAL_CTX, type Ctx } from './ctx.ts';
+import { LOCAL_CTX, byAgent, type Ctx } from './ctx.ts';
 import { getPerson, isMultiplayer, listPeople, personByLogin } from './people.ts';
 import { PREVIEW_PREFIX, servePreview } from './preview.ts';
 import { AVATAR_PATH, serveAvatar } from './avatars.ts';
@@ -61,6 +61,15 @@ const BODY_LIMIT = 1024 * 1024;
 const AUDIO_LIMIT = 30 * 1024 * 1024;
 /** Attachments (photos, files): the upload route's own limit (routes/media.ts). */
 const UPLOAD_LIMIT = 50 * 1024 * 1024;
+/** A password manager's export file (Settings › Passwords and keys › Import, base64 in JSON): routes/passwords.ts reads up to 45 MB. */
+const IMPORT_LIMIT = 45 * 1024 * 1024;
+/** The largest request body the listener takes for a path (exported for tests). */
+export function bodyLimitOf(pathname: string): number {
+  if (pathname === '/api/dictate' || pathname === '/api/voice') return AUDIO_LIMIT;
+  if (pathname === '/api/upload') return UPLOAD_LIMIT;
+  if (pathname === '/api/passwords/import' || pathname === '/api/passwords/preview') return IMPORT_LIMIT;
+  return BODY_LIMIT;
+}
 const TAILSCALE_V4 = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/;
 
 /** Single-user: the shared pairing token; made when the listener starts (or on first use), only readable by this user. */
@@ -266,11 +275,15 @@ export function phoneTokenReply(ctx: Ctx, mobileTarget: string | null): { status
   return { status: 200, body: { token: r.token, target: mobileTarget } };
 }
 
-/** The pairing link for the person of a web UI request (GET /api/mobile/pair, routes/mobile.ts): their own token
- *  (multiplayer) or the shared one (single-user), with this machine's Tailscale address. Refused for a request that
- *  is not a person in multiplayer (an agent, nobody). Never logs the token. */
+/** The pairing link for the person of a web UI or phone request (GET /api/mobile/pair, routes/mobile.ts): their own
+ *  token (multiplayer) or the shared one (single-user), with this machine's Tailscale address. Refused for an agent and
+ *  for a request that is not a person in multiplayer (nobody). The phone listener allows it too (`allowed`): a paired
+ *  phone shows the same QR code to pair another phone of the same person while the Taskdesk network is off; its
+ *  bearer token is that person's, so the link never carries anyone else's. Never logs the token. */
 export type PairResult = { ok: true; url: string; host: string; port: number } | { ok: false; status: number; error: string };
 export function pairLink(ctx: Ctx, host: string | null = tailscaleIp()): PairResult {
+  // Never for an agent (also in single-user mode, where its actor is 'system' with `via`): only the person's own click.
+  if (byAgent(ctx)) return { ok: false, status: 403, error: 'Forbidden' };
   const own = phoneToken(ctx);
   if (!own.ok) return own;
   const token = own.token;
@@ -354,6 +367,13 @@ export function allowed(method: string, parts: string[]): boolean {
   // The phone is the person's own (its bearer token), never an agent: mesh.ts refuses agents for both.
   // Shares: a link to the server's own page on another port opens by sharing that port first (web/netlinks.ts `port`).
   // Settings › Environments › Shared links: the list (GET /api/mesh/shares) and Stop (DELETE /api/mesh/shares/<id>).
+  // Settings › Environments › Taskdesk network while it is off: pair another phone of the person with their own
+  // Tailscale pairing link (routes/mobile.ts, pairLink: the token of the person this phone's bearer token names, never
+  // another's; agents never reach this listener and pairLink refuses them anyway). Only GET; POST /api/mobile/token stays off.
+  if (parts[1] === 'mobile' && parts.length === 3 && parts[2] === 'pair') return method === 'GET';
+  // Settings › Environments › Load: the last 1 to 30 days of this server's (or the person's paired computer's)
+  // one-minute samples, read only (routes/system.ts). The rest of /api/system (fixes, folders) stays on the computer.
+  if (parts[1] === 'system' && parts.length === 3 && parts[2] === 'history') return method === 'GET';
   if (parts[1] === 'mesh') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && parts[2] === 'shares' && method === 'GET') || (parts.length === 3 && (parts[2] === 'join' || parts[2] === 'shares') && method === 'POST') || (parts.length === 4 && (parts[2] === 'devices' || parts[2] === 'shares') && method === 'DELETE');
   // Settings › AI providers › Preferred AI model: the model new tasks start on, or Automatic (routes/accounts.ts).
   if (parts[1] === 'use' && parts.length === 2) return method === 'POST';
@@ -365,9 +385,16 @@ export function allowed(method: string, parts: string[]): boolean {
   // "Move to a protected vault…" (a free vault's suggested items into a protected one, routes/passwords.ts move-many)
   // reads the suggestions only, never the item list.
   if (parts[1] === 'passwords') return (parts.length === 2 && method === 'GET') || (parts.length === 4 && method === 'GET' && parts[3] === 'suggestions') || (parts.length === 3 && method === 'POST' && ['vault', 'preview', 'import', 'copy', 'stop-sync', 'rename', 'delete-vault', 'move-many'].includes(parts[2]));
-  // Settings › Agent browser › Your Chrome: whether the Chrome extension is connected, Reload and Disconnect (connecting
-  // and installing it happen on the computer).
-  if (parts[1] === 'chromebridge') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'reload' || parts[2] === 'rotate') && method === 'POST');
+  // Settings › Passwords and keys, the website-logins calls the web makes (routes/sitelogins.ts): connecting a Bitwarden
+  // or KeePassXC vault that fills at once (its credential goes straight to the server, checked and kept there), and Your
+  // devices: setting a connected computer up (it makes its own key), giving the phone a computer's vaults (the computer
+  // approves) and removing a computer (its copies go).
+  if (parts[1] === 'site-logins') return method === 'POST' && ((parts.length === 3 && (parts[2] === 'vault' || parts[2] === 'computer')) || (parts.length === 4 && ((parts[2] === 'mac' && parts[3] === 'remove') || (parts[2] === 'computer' && parts[3] === 'share'))));
+  // Settings › Agent browser › Your Chrome: whether the Chrome extension is connected, Reload and Disconnect, a connect
+  // code for the computer's Chrome, and Developer install / Update & reload, which the person's own paired computer runs
+  // (routes/browser.ts: the person only, never an agent; the computer is the person's own, macchannel.ts connFor).
+  // The tabs and the extension's .zip stay off: the tabs are an agent's call, the file is for the computer itself.
+  if (parts[1] === 'chromebridge') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && ['reload', 'rotate', 'code', 'install'].includes(parts[2]) && method === 'POST');
   // Settings › Your computer › Import from your computer: what the computer has (connectors, keys, memory, rules, git),
   // a fresh scan and the import of the parts the person picked (routes/computerimport.ts).
   if (parts[1] === 'import-computer') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'scan' || parts[2] === 'run') && method === 'POST');
@@ -376,8 +403,10 @@ export function allowed(method: string, parts: string[]): boolean {
   // POST: add a provider from the phone (below).
   if (parts[1] === 'providers' && parts.length === 2) return method === 'GET' || method === 'POST';
   // Settings › AI cost: what you pay, by provider, per day, person and task (read only; the route scopes it: admins
-  // see everyone, others their own tasks). Picking an account's plan (POST /api/usage/plan) stays on the web.
+  // see everyone, others their own tasks), and By provider › Pick plan of a Claude account (POST /api/usage/plan; the
+  // route lets only admins, or the single person outside a shared server, set it).
   if (parts[1] === 'usage' && parts.length === 2) return method === 'GET';
+  if (parts[1] === 'usage' && parts.length === 3 && parts[2] === 'plan') return method === 'POST';
   // The models of every provider (ids and labels only): the model picker of a new task and of a task.
   if (parts[1] === 'models' && parts.length === 2) return method === 'GET';
   // The limit row of a task (pending 'limit'): put an account first ("Switch account") and, for a login Claude
@@ -423,7 +452,8 @@ export function allowed(method: string, parts: string[]): boolean {
   // The Mac channel: the paired computer, the log, "Run on my computer without asking" and "I'm closing my computer"
   // (pairing and unpairing stay on the web).
   // The phone is the person's own: it may also allow or refuse a computer that waits, and undo a refusal.
-  if (parts[1] === 'mac') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'auto' || parts[2] === 'closing' || parts[2] === 'pairing') && method === 'POST') || (parts.length === 4 && parts[2] === 'refused' && parts[3] === 'forget' && method === 'POST');
+  // Settings › Maintenance › Update settings: the update channel of a paired computer (the route refuses agents).
+  if (parts[1] === 'mac') return (parts.length === 2 && method === 'GET') || (parts.length === 3 && (parts[2] === 'auto' || parts[2] === 'closing' || parts[2] === 'pairing' || parts[2] === 'update-channel') && method === 'POST') || (parts.length === 4 && parts[2] === 'refused' && parts[3] === 'forget' && method === 'POST');
   // The brief of a task that connects one service of the catalog (Settings › Connectors › Connect a service).
   if (parts[1] === 'connectors' && parts.length === 3 && parts[2] === 'prompt') return method === 'GET';
   // Logins: the person's connector logins and keys (names only), log in again, replace or check a key.
@@ -444,6 +474,8 @@ export function allowed(method: string, parts: string[]): boolean {
   // server its updates: the state, Update now (everyone of the server), channel and automatic updates (the route lets
   // only an admin change those two; routes/update.ts).
   if ((parts[1] === 'version' || parts[1] === 'track') && parts.length === 2) return method === 'GET';
+  // Update settings › Versions: each device's version and channel (routes/update.ts, devices.ts); read only.
+  if (parts[1] === 'devices' && parts.length === 2) return method === 'GET';
   if (parts[1] === 'server-update' && parts.length === 2) return method === 'GET' || method === 'POST';
   // The setup from the phone, equal to the computer (TAS-291): the welcome tour (its steps, register the phone's
   // screens, finish), the setup checklist (read, an item's mark, start the setup session) and the GitHub sign-in by
@@ -757,8 +789,7 @@ export function mobileHandler(api: ApiHandler, media: Handler, whois: Whois = ta
         if (!(url.pathname.startsWith('/api/push/remove'))) notePhoneSeen(ctx.person);
         // The phone app is open right now: clipboard_set sends its text there (clipboard.ts).
         notePhoneOpen(ctx.person);
-        const limit = url.pathname === '/api/dictate' || url.pathname === '/api/voice' ? AUDIO_LIMIT : url.pathname === '/api/upload' ? UPLOAD_LIMIT : BODY_LIMIT;
-        if (Number(req.headers['content-length'] ?? 0) > limit) return json(res, 413, { error: 'Too large' });
+        if (Number(req.headers['content-length'] ?? 0) > bodyLimitOf(url.pathname)) return json(res, 413, { error: 'Too large' });
         const method = req.method ?? 'GET';
         const parts = url.pathname.split('/').filter(Boolean);
         // A network-only share link in the phone app's preview (meshshare.ts `servePhoneShare`): only with the bearer

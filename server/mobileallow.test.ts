@@ -339,3 +339,11 @@ test('Settings › Webhooks, Agent browser and Team on the phone', () => {
     ['POST', '/api/people/x'],
   ] as const) assert.equal(ok(m, p), false, `${m} ${p}`);
 });
+
+test('Settings › Environments: Load (read only) and the pairing link (GET only); the rest of /api/system and /api/mobile stays off', () => {
+  assert.equal(allowed('GET', ['api', 'system', 'history']), true);
+  assert.equal(allowed('GET', ['api', 'mobile', 'pair']), true);
+  for (const [m, p] of [['POST', 'system/history'], ['GET', 'system'], ['POST', 'system/fix'], ['GET', 'system/history/x'], ['POST', 'mobile/pair'], ['POST', 'mobile/token'], ['GET', 'mobile/token'], ['GET', 'mobile/pair/x']] as const) {
+    assert.equal(allowed(m, ['api', ...p.split('/')]), false, `${m} ${p}`);
+  }
+});
